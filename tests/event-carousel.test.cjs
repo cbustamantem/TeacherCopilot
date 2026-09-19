@@ -1,0 +1,22 @@
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const vm=require('node:vm');
+const fs=require('node:fs');
+test('carousel navigation, bounds, selection retention and new event focus',()=>{
+  const make=()=>({children:[],className:'',append(...c){this.children.push(...c);},replaceChildren(...c){this.children=c;},setAttribute(){}});
+  const ctx=vm.createContext({window:{},document:{createElement:make}});
+  vm.runInContext(fs.readFileSync('app/static/event-carousel.js','utf8'),ctx);
+  const target=make(), carousel=new ctx.window.EventCarousel(target,e=>({...make(),textContent:e.id}));
+  carousel.update([{id:'a'},{id:'b'}]);
+  assert.equal(carousel.index,1);
+  assert.equal(target.children[0].children[2].disabled,true);
+  carousel.move(-1);
+  assert.equal(carousel.index,0);
+  assert.equal(target.children[0].children[0].disabled,true);
+  carousel.update([{id:'a',responses:1},{id:'b',responses:2}]);
+  assert.equal(carousel.index,0);
+  carousel.move(-1);assert.equal(carousel.index,0);
+  carousel.update([{id:'a'},{id:'b'},{id:'c'}]);
+  assert.equal(carousel.index,2);
+  carousel.move(1);assert.equal(carousel.index,2);
+});
