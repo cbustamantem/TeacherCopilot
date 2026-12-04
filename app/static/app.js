@@ -2,9 +2,15 @@
 const $ = id => document.getElementById(id);
 let config, session, stream, recorder, captureTimer, analysisTimer;
 let recording = false, busy = false, analyzing = false, stopping = false, queue = [];
+let recorderPending = false, openingMic = false;
 let currentSuggestion = null;
 let commandRequest = null;
 function error(message) { $('error').textContent = message; $('error').hidden = !message; }
+function updateTranscriptionControls() {
+  const classOpen = Boolean(session?.active) && !stopping;
+  $('start-transcription').disabled = !classOpen || recording || recorderPending || openingMic;
+  $('stop-transcription').disabled = !recording;
+}
 function status(text) { $('status').textContent = `● ${text}`; $('status').classList.toggle('listening', text === 'Listening'); }
 async function api(path, options = {}) {
   const response = await fetch(path, options);
@@ -20,7 +26,7 @@ function render(s) {
     s = {...s, chunks:session.chunks, transcript:session.transcript};
   }
   session = s;
-  $('agente-feedback').textContent = s.command_defer_until_chunks ? 'Orden de diagrama reconocida. Esperando el siguiente fragmento para completar el tema…' : s.command_buffer?.match(/\bagente\b/i) ? 'Escuché Agente. Completá la instrucción; estoy uniendo los fragmentos.' : s.bot_armed ? 'La siguiente transcripción será una instrucción. Hablá normalmente, sin decir «Agente».' : 'Escucha continua durante la clase. Pulsá «Instruccionar Agente» y pronunciá la orden.';
+  $('agente-feedback').textContent = s.command_defer_until_chunks ? 'Orden de diagrama reconocida. Esperando el siguiente fragmento para completar el tema…' : s.command_buffer?.match(/\bagente\b/i) ? 'Escuché Agente. Completá la instrucción; estoy uniendo los fragmentos.' : s.bot_armed ? 'La siguiente transcripción será una instrucción. Hablá normalmente, sin decir «Agente».' : recording ? 'Escucha continua activa. Pulsá «Instruccionar Agente» y pronunciá la orden.' : 'Transcripción apagada. Podés iniciarla o escribir la instrucción.';
   renderCommands(s.voice_commands || []);
   void refreshRoom();
   const log = $('transcript'), atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 50;
@@ -59,7 +65,7 @@ async function drain() {
     error('');
   } catch (e) { error(e.message + ' El audio pendiente se conserva en esta pestaña.'); }
   finally { busy = false; pending(); }
-  if (stopping && !queue.length) await finishStop();
+  if (stopping && !recorderPending && !queue.length) await finishStop();
 }
 function recordChunk() {
   if (!recording) return;
@@ -69,14 +75,16 @@ function recordChunk() {
   recorder = new MediaRecorder(stream, {mimeType:mime});
   recorder.ondataavailable = e => { if (e.data.size) parts.push(e.data); };
   recorder.onstop = () => {
+    recorderPending = false;
     if (parts.length) queue.push({blob:new Blob(parts, {type:mime}), timestamp, id:crypto.randomUUID()});
     // Each recording is finalized: subsequent WebM chunks need their own headers.
-    if (recording) { try { recordChunk(); } catch(e) { error(e.message); stopRecording(); } }
+    if (recording) { try { recordChunk(); } catch(e) { error(e.message); stopTranscription(); } }
     else stream?.getTracks().forEach(t => t.stop());
-    pending(); void drain();
+    updateTranscriptionControls(); pending(); void drain();
   };
-  recorder.onerror = () => { error('La grabación falló. Detené y reiniciá la clase.'); stopRecording(); };
+  recorder.onerror = () => { error('La grabación falló. Volvé a iniciar la transcripción.'); stopTranscription(); };
   recorder.start();
+  recorderPending = true;
   captureTimer = setTimeout(() => { if (recorder.state === 'recording') recorder.stop(); }, config.audio_chunk_seconds * 1000);
 }
 async function analyze() {
@@ -91,35 +99,64 @@ $('setup').addEventListener('submit', async e => {
   try {
     config = await api('/api/config');
     if (!config.configured) throw new Error('Configurá OPENAI_API_KEY en .env y reiniciá el servidor.');
-    if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) throw new Error('El micrófono requiere un navegador compatible en localhost o HTTPS.');
-    stream = await navigator.mediaDevices.getUserMedia({audio:true});
     session = await api('/api/sessions', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({subject:$('subject').value, planned_topic:$('planned-topic').value})});
-    queue = []; stopping = false; recording = true;
-    $('transcript').replaceChildren(element('p', `Escuchando… Capturando audio cada ${config.audio_chunk_seconds} segundos. El texto aparecerá al recibir la transcripción.`, 'empty'));
-    $('preview-section').hidden = true; render(session); recordChunk();
-    stream.getAudioTracks().forEach(track => track.addEventListener('ended', () => { if(recording) { error('El micrófono se desconectó.'); stopRecording(); } }));
+    queue = []; stopping = false;
+    $('transcript').replaceChildren(element('p', 'Clase iniciada. Pulsá «Iniciar transcripción» si querés usar el micrófono.', 'empty'));
+    $('chunk-count').textContent = '0 fragmentos';
+    $('preview-section').hidden = true; render(session);
     analysisTimer = setInterval(analyze, config.analysis_interval_seconds * 1000);
     $('subject').disabled = $('planned-topic').disabled = true; $('stop').disabled = false;
     $('capture-info').textContent = `Audio cada ${config.audio_chunk_seconds} s · análisis cada ${config.analysis_interval_seconds} s`;
-    status('Listening');
+    status('Clase activa'); updateTranscriptionControls();
   } catch(e) {
-    recording = false; stream?.getTracks().forEach(t => t.stop());
-    if (session?.active) { try { await api(endpoint('/stop'), {method:'POST'}); } catch {} }
-    error(e.name === 'NotAllowedError' ? 'Permití el acceso al micrófono para iniciar la clase.' : e.message);
+    error(e.message);
     $('start').disabled = false; status('Ready');
   }
 });
-function stopRecording() {
-  recording = false; stopping = true; clearTimeout(captureTimer); clearInterval(analysisTimer);
-  $('stop').disabled = true; status('Enviando audio final');
+async function startTranscription() {
+  if (!session?.active || stopping || recording || recorderPending || openingMic) return;
+  openingMic = true; error(''); updateTranscriptionControls();
+  try {
+    if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) throw new Error('El micrófono requiere un navegador compatible en localhost o HTTPS.');
+    const opened = await navigator.mediaDevices.getUserMedia({audio:true});
+    // The class may have been stopped while the permission prompt was open.
+    if (!session.active || stopping) { opened.getTracks().forEach(t => t.stop()); return; }
+    stream = opened; recording = true; recordChunk();
+    opened.getAudioTracks().forEach(track => track.addEventListener('ended', () => { if (recording && stream === opened) { error('El micrófono se desconectó.'); stopTranscription(); } }));
+    status('Listening');
+    $('agente-feedback').textContent = 'Escucha continua activa. Pulsá «Instruccionar Agente» y pronunciá la orden.';
+  } catch(e) {
+    recording = false; stream?.getTracks().forEach(t => t.stop());
+    error(e.name === 'NotAllowedError' ? 'Permití el acceso al micrófono para transcribir.' : e.message);
+  } finally { openingMic = false; updateTranscriptionControls(); }
+}
+// Ends microphone capture only; the class stays open.
+function stopTranscription() {
+  if (!recording) return;
+  recording = false; clearTimeout(captureTimer);
+  if (!stopping) {
+    status('Clase activa');
+    $('agente-feedback').textContent = 'Transcripción apagada. Podés iniciarla o escribir la instrucción.';
+  }
+  // onstop queues the last fragment, releases the microphone and uploads it.
   if (recorder?.state === 'recording') recorder.stop();
-  else { stream?.getTracks().forEach(t => t.stop()); void drain(); }
+  else if (!recorderPending) { stream?.getTracks().forEach(t => t.stop()); void drain(); }
+  updateTranscriptionControls();
+}
+function stopClass() {
+  stopping = true; clearInterval(analysisTimer);
+  $('stop').disabled = true; status('Enviando audio final');
+  if (recording) stopTranscription();
+  else if (!recorderPending) void drain();
+  updateTranscriptionControls();
 }
 async function finishStop() {
-  try { render(await api(endpoint('/stop'), {method:'POST'})); stopping = false; await processCommands(); await analyze(); status('Stopped'); $('start').disabled = false; $('subject').disabled = $('planned-topic').disabled = false; }
+  try { render(await api(endpoint('/stop'), {method:'POST'})); stopping = false; await processCommands(); await analyze(); status('Stopped'); updateTranscriptionControls(); $('start').disabled = false; $('subject').disabled = $('planned-topic').disabled = false; }
   catch(e) { error(e.message); $('pending-bar').hidden = false; $('pending').textContent = 'No se pudo cerrar la sesión.'; }
 }
-$('stop').onclick = stopRecording;
+$('stop').onclick = stopClass;
+$('start-transcription').onclick = startTranscription;
+$('stop-transcription').onclick = stopTranscription;
 $('retry').onclick = () => void drain();
 $('dismiss').onclick = async () => { try { render(await api(endpoint('/dismiss-suggestion'), {method:'POST'})); } catch(e) { error(e.message); } };
 async function generate(type) {
@@ -164,7 +201,7 @@ async function processCommands() {
     try {
       const updated = await api(endpoint('/commands'), {method:'POST'});
       render(updated);
-      $('command-status').textContent = 'Escucha continua activa. Las instrucciones escritas muestran su resultado junto al botón Enviar instrucción.';
+      $('command-status').textContent = 'Las instrucciones escritas muestran su resultado junto al botón Enviar instrucción.';
     } catch(e) { $('command-status').textContent = e.message; }
     finally { commandRequest = null; }
   })();
@@ -172,7 +209,7 @@ async function processCommands() {
 }
 $('generate').onclick = () => generate('quiz');
 $('generate-other').onclick = () => generate(currentSuggestion.activity_type);
-window.addEventListener('beforeunload', e => { if(recording || queue.length || stopping) { e.preventDefault(); e.returnValue = ''; } });
+window.addEventListener('beforeunload', e => { if(session?.active || queue.length || stopping) { e.preventDefault(); e.returnValue = ''; } });
 
 let roomSignature = '';
 async function refreshRoom() {
@@ -286,7 +323,7 @@ function renderClassReport(report, publication) {
 }
 
 $('open-agente').onclick = async () => {
-  if (!session?.active || !recording) { $('agente-feedback').textContent = 'Primero iniciá la clase y habilitá el micrófono.'; return; }
+  if (!session?.active || !recording) { $('agente-feedback').textContent = 'Primero iniciá la clase y la transcripción.'; return; }
   $('open-agente').disabled = true;
   $('agente-feedback').textContent = 'Preparando la siguiente transcripción como instrucción…';
   try {
