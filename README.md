@@ -16,7 +16,7 @@ cp .env.example .env
 uvicorn app.main:app --reload
 ```
 
-Abrir http://localhost:8000. Ingresar materia y tema, pulsar **Start class**, permitir el micrófono y hablar. La primera transcripción aparece tras 5 segundos más la latencia del proveedor. El análisis se solicita cada 60 segundos. Cuando haya una sugerencia, **Generate Quiz** muestra tres preguntas con respuestas desplegables. También se pueden generar preguntas conceptuales o ejercicios de código si se sugieren. **Dismiss** descarta la tarjeta y aplica un intervalo de espera. **Stop class** finaliza el último archivo, envía lo pendiente y cierra la sesión.
+Abrir http://localhost:8000. Ingresar materia y tema, pulsar **Start class** y, si se quiere transcribir, **Iniciar transcripción**, permitir el micrófono y hablar. La transcripción es opcional: **Finalizar transcripción** apaga el micrófono sin cerrar la clase y puede volver a iniciarse; las instrucciones escritas funcionan sin él. La primera transcripción aparece tras 5 segundos más la latencia del proveedor. El análisis se solicita cada 60 segundos. Cuando haya una sugerencia, **Generate Quiz** muestra tres preguntas con respuestas desplegables. También se pueden generar preguntas conceptuales o ejercicios de código si se sugieren. **Dismiss** descarta la tarjeta y aplica un intervalo de espera. **Stop class** finaliza el último archivo, envía lo pendiente y cierra la sesión.
 
 ## Configuración
 
@@ -128,9 +128,9 @@ Comprobaciones actuales: 20 tests Python y 4 tests JavaScript, incluidos comando
 
 ## Botón para activar la escucha
 
-Con la clase y el micrófono activos, pulsar **Instruccionar Agente** activa la próxima instrucción transcrita, sin necesidad de decir «Agente». Por ejemplo, pulsar el botón y decir «generame un ejemplo en Java de Herencia». La escucha de la orden continúa entre chunks y vuelve al modo normal después de reconocerla. Decir «Agente, …» sigue funcionando sin pulsar el botón. El botón no envía una instrucción escrita ni solicita un segundo micrófono: utiliza la misma transcripción de la clase.
+Con la clase y la transcripción activas, pulsar **Instruccionar Agente** activa la próxima instrucción transcrita, sin necesidad de decir «Agente». Por ejemplo, pulsar el botón y decir «generame un ejemplo en Java de Herencia». La escucha de la orden continúa entre chunks y vuelve al modo normal después de reconocerla. Decir «Agente, …» sigue funcionando sin pulsar el botón. El botón no envía una instrucción escrita ni solicita un segundo micrófono: utiliza la misma transcripción de la clase.
 
-La escucha permanece activa desde Start class hasta Stop class. Instruccionar Agente no inicia, pausa ni reinicia el micrófono: marca la siguiente transcripción como orden. Si la instrucción queda incompleta por el corte, se completa con el fragmento siguiente.
+La escucha permanece activa desde Iniciar transcripción hasta Finalizar transcripción o Stop class. Instruccionar Agente no inicia, pausa ni reinicia el micrófono: marca la siguiente transcripción como orden. Si la instrucción queda incompleta por el corte, se completa con el fragmento siguiente.
 
 ## Diagrama dictado en varios fragmentos
 
